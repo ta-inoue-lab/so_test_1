@@ -10,11 +10,7 @@ if(EMSCRIPTEN)
     )
     target_include_directories(vk_soccer_web PRIVATE core)
 
-    target_compile_options(vk_soccer_web PRIVATE
-        "--use-port=emdawnwebgpu"
-    )
     target_link_options(vk_soccer_web PRIVATE
-        "--use-port=emdawnwebgpu"
         "-sWASM=1"
         "-sALLOW_MEMORY_GROWTH=1"
         "-sNO_EXIT_RUNTIME=1"
