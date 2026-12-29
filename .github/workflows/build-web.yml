@@ -1,0 +1,30 @@
+name: Build Web (Emscripten + WebGPU)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Configure and build
+        run: |
+          emcmake cmake -B build-web -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-web -j
+
+      - name: Upload Web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vk-soccer-web
+          path: |
+            build-web/vk_soccer_web.html
+            build-web/vk_soccer_web.js
+            build-web/vk_soccer_web.wasm
