@@ -15,7 +15,6 @@ if(EMSCRIPTEN)
         "-sWASM=1"
         "-sALLOW_MEMORY_GROWTH=1"
         "-sNO_EXIT_RUNTIME=1"
-        "--no-entry"
     )
     set_target_properties(vk_soccer_web PROPERTIES SUFFIX ".html")
 else()
