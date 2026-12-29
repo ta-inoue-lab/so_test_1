@@ -635,6 +635,7 @@ const char kJsPart2[] = R"JS(
 
     const meshFS = `#version 300 es
     precision highp float;
+    precision highp int;
     in vec3 vWPos, vWNorm, vLPos;
     uniform vec3 uColor, uColor2, uEmissive, uLightDir, uCamPos, uFogColor;
     uniform float uAlpha, uTime, uSpec;
