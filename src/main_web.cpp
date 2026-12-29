@@ -674,4 +674,752 @@ const char kJsPart2[] = R"JS(
         float spec = pow(max(dot(N, H), 0.0001), 36.0) * uSpec;
         float rim = pow(max(1.0 - max(dot(N, V), 0.0), 0.0001), 3.0) * 0.42;
 
-        vec3 lit = base * (amb + diff) + vec3(1.0, 0.95, 0.85) * spec + vec3(0.55, 0.72, 1.0) * rim * base
+        vec3 lit = base * (amb + diff) + vec3(1.0, 0.95, 0.85) * spec + vec3(0.55, 0.72, 1.0) * rim * base + emit;
+
+        float dist = length(uCamPos - vWPos);
+        float fd = max(0.0, dist - 28.0) * 0.0155;
+        float fog = 1.0 - exp(-fd * fd);
+        lit = mix(lit, uFogColor, clamp(fog, 0.0, 0.88));
+        lit = aces(lit);
+        fragColor = vec4(pow(max(lit, vec3(0.0)), vec3(1.0 / 2.2)), alpha);
+    }`;
+
+    const ballVS = `#version 300 es
+    layout(location=0) in vec3 aPos;
+    layout(location=1) in vec3 aNorm;
+    uniform mat4 uVP, uModel;
+    out vec3 vWPos, vWNorm, vLNorm;
+    void main() {
+        vec4 wp = uModel * vec4(aPos, 1.0);
+        vWPos = wp.xyz;
+        vWNorm = normalize(mat3(uModel) * aNorm);
+        vLNorm = normalize(aNorm);
+        gl_Position = uVP * wp;
+    }`;
+
+    const ballFS = `#version 300 es
+    precision highp float;
+    in vec3 vWPos, vWNorm, vLNorm;
+    uniform vec3 uLightDir, uCamPos, uFogColor;
+    out vec4 fragColor;
+
+    vec3 aces(vec3 x) {
+        return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    }
+
+    void main() {
+        vec3 p = normalize(vLNorm);
+        const float A = 0.5257311;
+        const float B = 0.8506508;
+        const float C = 0.5773503;
+        const float D = 0.3568221;
+        const float E = 0.9341724;
+
+        float dp = -1.0;
+        dp = max(dp, abs(dot(p, vec3(0.0,  A,  B))));
+        dp = max(dp, abs(dot(p, vec3(0.0, -A,  B))));
+        dp = max(dp, abs(dot(p, vec3( B, 0.0,  A))));
+        dp = max(dp, abs(dot(p, vec3(-B, 0.0,  A))));
+        dp = max(dp, abs(dot(p, vec3( A,  B, 0.0))));
+        dp = max(dp, abs(dot(p, vec3(-A,  B, 0.0))));
+
+        float h1 = -1.0, h2 = -1.0;
+        vec3 H[10];
+        H[0]=vec3( C, C, C); H[1]=vec3(-C, C, C); H[2]=vec3( C,-C, C); H[3]=vec3( C, C,-C);
+        H[4]=vec3( D,0.0, E); H[5]=vec3(-D,0.0, E);
+        H[6]=vec3(0.0, E, D); H[7]=vec3(0.0, E,-D);
+        H[8]=vec3( E, D,0.0); H[9]=vec3( E,-D,0.0);
+        for (int i = 0; i < 10; i++) {
+            float d = abs(dot(p, H[i]));
+            if (d > h1) { h2 = h1; h1 = d; }
+            else if (d > h2) { h2 = d; }
+        }
+
+        float pent = dp - h1;
+        float blackMask = smoothstep(0.015, 0.025, pent);
+        float pSeam = 1.0 - smoothstep(0.003, 0.012, abs(pent - 0.020));
+        float hSeam = (1.0 - smoothstep(0.004, 0.016, h1 - h2)) * (1.0 - blackMask);
+
+        vec3 base = mix(vec3(0.95, 0.96, 0.97), vec3(0.08, 0.09, 0.11), blackMask);
+        base = mix(base, vec3(0.24, 0.25, 0.28), max(pSeam * 0.85, hSeam * 0.65));
+
+        vec3 N = normalize(vWNorm);
+        vec3 V = normalize(uCamPos - vWPos);
+        vec3 L = normalize(uLightDir);
+        float ndl = max(dot(N, L), 0.0);
+        vec3 amb = mix(vec3(0.18, 0.26, 0.18), vec3(0.38, 0.44, 0.62), N.y * 0.5 + 0.5);
+        vec3 Hvec = normalize(L + V);
+        float spec = pow(max(dot(N, Hvec), 0.0001), 48.0) * (blackMask > 0.5 ? 0.55 : 0.72);
+        vec3 lit = base * (amb + vec3(1.0, 0.94, 0.84) * ndl * 1.15) + vec3(1.0) * spec;
+        float rim = pow(max(1.0 - max(dot(N, V), 0.0), 0.0001), 2.5) * 0.3;
+        lit += vec3(0.7, 0.82, 1.0) * rim;
+        lit = aces(lit);
+        fragColor = vec4(pow(max(lit, vec3(0.0)), vec3(1.0 / 2.2)), 1.0);
+    }`;
+
+    const uploadMesh = (data) => {
+        const vao = gl.createVertexArray();
+        gl.bindVertexArray(vao);
+        const vbo = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+        gl.bindVertexArray(null);
+        return { vao, count: data.length / 6 };
+    };
+
+    const makeBox = () => {
+        const v = [];
+        const face = (n, a, b, c, d) => {
+            v.push(...a,...n, ...b,...n, ...c,...n, ...a,...n, ...c,...n, ...d,...n);
+        };
+        const s = 0.5;
+        face([ 0, 0, 1], [-s,-s, s],[ s,-s, s],[ s, s, s],[-s, s, s]);
+        face([ 0, 0,-1], [ s,-s,-s],[-s,-s,-s],[-s, s,-s],[ s, s,-s]);
+        face([ 1, 0, 0], [ s,-s, s],[ s,-s,-s],[ s, s,-s],[ s, s, s]);
+        face([-1, 0, 0], [-s,-s,-s],[-s,-s, s],[-s, s, s],[-s, s,-s]);
+        face([ 0, 1, 0], [-s, s, s],[ s, s, s],[ s, s,-s],[-s, s,-s]);
+        face([ 0,-1, 0], [-s,-s,-s],[ s,-s,-s],[ s,-s, s],[-s,-s, s]);
+        return uploadMesh(v);
+    };
+
+    const makeSphere = (lat, lon) => {
+        const v = [];
+        const pt = (i, j) => {
+            const th = (i / lat) * Math.PI;
+            const ph = (j / lon) * Math.PI * 2;
+            return [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)];
+        };
+        for (let i = 0; i < lat; i++) {
+            for (let j = 0; j < lon; j++) {
+                const a = pt(i, j), b = pt(i+1, j), c = pt(i+1, j+1), d = pt(i, j+1);
+                v.push(...a,...a, ...b,...b, ...c,...c, ...a,...a, ...c,...c, ...d,...d);
+            }
+        }
+        return uploadMesh(v);
+    };
+
+    const makeCyl = (seg) => {
+        const v = [];
+        for (let i = 0; i < seg; i++) {
+            const a0 = (i / seg) * Math.PI * 2, a1 = ((i+1) / seg) * Math.PI * 2;
+            const x0 = Math.cos(a0)*0.5, z0 = Math.sin(a0)*0.5;
+            const x1 = Math.cos(a1)*0.5, z1 = Math.sin(a1)*0.5;
+            const n0 = [Math.cos(a0), 0, Math.sin(a0)];
+            const n1 = [Math.cos(a1), 0, Math.sin(a1)];
+            v.push(x0,-0.5,z0,...n0, x1,-0.5,z1,...n1, x1,0.5,z1,...n1);
+            v.push(x0,-0.5,z0,...n0, x1,0.5,z1,...n1, x0,0.5,z0,...n0);
+            v.push(0,0.5,0, 0,1,0, x0,0.5,z0, 0,1,0, x1,0.5,z1, 0,1,0);
+            v.push(0,-0.5,0, 0,-1,0, x1,-0.5,z1, 0,-1,0, x0,-0.5,z0, 0,-1,0);
+        }
+        return uploadMesh(v);
+    };
+
+    const makePitchQuad = () => {
+        const vao = gl.createVertexArray();
+        gl.bindVertexArray(vao);
+        const W = 45, L = 52;
+        const vbo = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+            -W,0,-L,  W,0,-L,  W,0, L,
+            -W,0,-L,  W,0, L, -W,0, L
+        ]), gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+        gl.bindVertexArray(null);
+        return { vao, count: 6 };
+    };
+
+    try {
+        const skyProg = makeProg(skyVS, skyFS, 'Sky');
+        const pitchProg = makeProg(pitchVS, pitchFS, 'Pitch');
+        const meshProg = makeProg(meshVS, meshFS, 'Mesh');
+        const ballProg = makeProg(ballVS, ballFS, 'Ball');
+
+        const skyVao = gl.createVertexArray();
+        const pitchMesh = makePitchQuad();
+        const boxMesh = makeBox();
+        const sphereMesh = makeSphere(20, 28);
+        const cylMesh = makeCyl(14);
+
+        window._gfx = {
+            gl, skyProg, pitchProg, meshProg, ballProg,
+            skyVao, pitchMesh, boxMesh, sphereMesh, cylMesh,
+            m4Mul, m4TRS, m4Persp, m4LookAt, v3Norm, v3Cross,
+            skyU: {
+                fwd: gl.getUniformLocation(skyProg, 'uCamFwd'),
+                right: gl.getUniformLocation(skyProg, 'uCamRight'),
+                up: gl.getUniformLocation(skyProg, 'uCamUp'),
+                thf: gl.getUniformLocation(skyProg, 'uTanHalfFov'),
+                asp: gl.getUniformLocation(skyProg, 'uAspect'),
+                time: gl.getUniformLocation(skyProg, 'uTime')
+            },
+            pitchU: {
+                vp: gl.getUniformLocation(pitchProg, 'uVP'),
+                cam: gl.getUniformLocation(pitchProg, 'uCamPos'),
+                ld: gl.getUniformLocation(pitchProg, 'uLightDir'),
+                fog: gl.getUniformLocation(pitchProg, 'uFogColor'),
+                ball: gl.getUniformLocation(pitchProg, 'uBallPos'),
+                shad: gl.getUniformLocation(pitchProg, 'uShad') || gl.getUniformLocation(pitchProg, 'uShad[0]'),
+                sel: gl.getUniformLocation(pitchProg, 'uSelInfo'),
+                time: gl.getUniformLocation(pitchProg, 'uTime'),
+                hw: gl.getUniformLocation(pitchProg, 'uHalfW'),
+                hl: gl.getUniformLocation(pitchProg, 'uHalfL'),
+                ghw: gl.getUniformLocation(pitchProg, 'uGoalHW')
+            },
+            meshU: {
+                vp: gl.getUniformLocation(meshProg, 'uVP'),
+                mod: gl.getUniformLocation(meshProg, 'uModel'),
+                col: gl.getUniformLocation(meshProg, 'uColor'),
+                col2: gl.getUniformLocation(meshProg, 'uColor2'),
+                emi: gl.getUniformLocation(meshProg, 'uEmissive'),
+                ld: gl.getUniformLocation(meshProg, 'uLightDir'),
+                cam: gl.getUniformLocation(meshProg, 'uCamPos'),
+                fog: gl.getUniformLocation(meshProg, 'uFogColor'),
+                alp: gl.getUniformLocation(meshProg, 'uAlpha'),
+                time: gl.getUniformLocation(meshProg, 'uTime'),
+                spec: gl.getUniformLocation(meshProg, 'uSpec'),
+                mode: gl.getUniformLocation(meshProg, 'uMode'),
+                rip: gl.getUniformLocation(meshProg, 'uRipple'),
+                hit: gl.getUniformLocation(meshProg, 'uHitPos')
+            },
+            ballU: {
+                vp: gl.getUniformLocation(ballProg, 'uVP'),
+                mod: gl.getUniformLocation(ballProg, 'uModel'),
+                ld: gl.getUniformLocation(ballProg, 'uLightDir'),
+                cam: gl.getUniformLocation(ballProg, 'uCamPos'),
+                fog: gl.getUniformLocation(ballProg, 'uFogColor')
+            }
+        };
+    } catch (e) {
+        window._showErr('Shader init error:\n' + e.message);
+    }
+})();
+)JS";
+
+const char kJsPart3[] = R"JS(
+(function() {
+    const gfx = window._gfx;
+    if (!gfx) return;
+    const { gl, meshU, pitchU, skyU, ballU, m4Mul, m4TRS, m4Persp, m4LookAt, v3Norm, v3Cross } = gfx;
+    const canvas = document.getElementById('glCanvas');
+
+    const crowd = [];
+    const addCrowdRow = (isSide, sign, tier, count) => {
+        for (let i = 0; i < count; i++) {
+            const frac = (i + 0.5) / count - 0.5;
+            const jx = Math.sin(i * 12.7 + tier * 3.1) * 0.25;
+            const h = 1.45 + tier * 1.15;
+            const off = 15.8 + tier * 1.55;
+            const x = isSide ? sign * off : frac * 26.0 + jx;
+            const z = isSide ? frac * 37.5 + jx : sign * (22.0 + tier * 1.55);
+            const ph = (i * 1.73 + tier * 2.31) % 6.28;
+            crowd.push([x, h, z, ph]);
+        }
+    };
+    for (let t = 0; t < 4; t++) {
+        addCrowdRow(true, -1, t, 28);
+        addCrowdRow(true,  1, t, 28);
+        addCrowdRow(false, -1, t, 20);
+        addCrowdRow(false,  1, t, 20);
+    }
+
+    const particles = [];
+    let lastKickFx = 0;
+    let lastGoalFx = 0;
+    const spawnBurst = (x, y, z, count, isGoal) => {
+        for (let i = 0; i < count; i++) {
+            const ang = Math.random() * Math.PI * 2;
+            const spd = isGoal ? (3.5 + Math.random() * 10.0) : (1.5 + Math.random() * 4.2);
+            const vy = isGoal ? (4.0 + Math.random() * 9.0) : (1.2 + Math.random() * 3.5);
+            const col = isGoal
+                ? [[0.2,0.75,1],[1,0.28,0.42],[1,0.86,0.2],[1,1,1]][i % 4]
+                : [0.35, 0.72, 0.22];
+            particles.push({
+                x, y, z, vx: Math.cos(ang)*spd, vy, vz: Math.sin(ang)*spd,
+                life: isGoal ? (1.2 + Math.random() * 1.2) : (0.35 + Math.random() * 0.25),
+                maxLife: isGoal ? 2.4 : 0.6,
+                sz: isGoal ? (0.14 + Math.random() * 0.14) : 0.08,
+                col
+            });
+        }
+    };
+
+    const st = {
+        ballPos: [0, 0.24, 0],
+        ballRot: [1,0,0, 0,1,0, 0,0,1],
+        halfW: 12, halfL: 18, goalHW: 3.2, goalH: 2.6, goalD: 2.1,
+        scoreB: 0, scoreR: 0, time: 120, phase: 0, ctrl: 2, lastScorer: 0,
+        charge: 0, stamina: 1, gg: 0, ripT: 0, ripB: 0, hitPos: [0, 1, -18],
+        shake: 0, simTime: 0, kickCnt: 0, kickPos: [0,0,0], goalCnt: 0,
+        players: []
+    };
+
+    let camEye = [0, 9.5, 22.0];
+    let camTgt = [0, 1.0, 0];
+    let curFwd = [0, 0, -1];
+    let curRight = [1, 0, 0];
+    let prevWall = performance.now();
+
+    const sBlu = document.getElementById('sBlu');
+    const sRed = document.getElementById('sRed');
+    const clockTxt = document.getElementById('clockTxt');
+    const ggTag = document.getElementById('ggTag');
+    const stamFill = document.getElementById('staminaFill');
+    const chWrap = document.getElementById('chargeWrap');
+    const chFill = document.getElementById('chargeFill');
+    const banner = document.getElementById('banner');
+    const bTitle = document.getElementById('bannerTitle');
+    const bSub = document.getElementById('bannerSub');
+    const playBtn = document.getElementById('playAgainBtn');
+
+    window.simBall = (bx, by, bz, r0, r1, r2, r3, r4, r5, r6, r7, r8) => {
+        st.ballPos = [bx, by, bz];
+        st.ballRot = [r0,r1,r2, r3,r4,r5, r6,r7,r8];
+        st.players.length = 0;
+    };
+
+    window.simMatch = (sb, sr, mt, ph, ctrl, lsc, chg, stam, gg, simT, shk) => {
+        st.scoreB = sb; st.scoreR = sr; st.time = mt; st.phase = ph;
+        st.ctrl = ctrl; st.lastScorer = lsc; st.charge = chg;
+        st.stamina = stam; st.gg = gg; st.simTime = simT; st.shake = shk;
+    };
+
+    window.simFx = (rT, rB, hx, hy, hz, kc, kx, ky, kz, gc, sfx) => {
+        st.ripT = rT; st.ripB = rB; st.hitPos = [hx, hy, hz];
+        st.kickCnt = kc; st.kickPos = [kx, ky, kz]; st.goalCnt = gc;
+        if (sfx) window._playSfx(sfx);
+    };
+
+    window.simPlayer = (x, z, yaw, rph, kick, tkl, dive, ddir, stun, team, role) => {
+        st.players.push({ x, z, yaw, rph, kick, tkl, dive, ddir, stun, team, role });
+    };
+
+    const drawPart = (mesh, mod, col, col2, emi, mode, alpha, spec) => {
+        gl.uniformMatrix4fv(meshU.mod, false, mod);
+        gl.uniform3fv(meshU.col, col);
+        gl.uniform3fv(meshU.col2, col2 || col);
+        gl.uniform3fv(meshU.emi, emi || [0,0,0]);
+        gl.uniform1i(meshU.mode, mode || 0);
+        gl.uniform1f(meshU.alp, alpha === undefined ? 1.0 : alpha);
+        gl.uniform1f(meshU.spec, spec === undefined ? 0.28 : spec);
+        gl.bindVertexArray(mesh.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
+    };
+
+    const drawPlayerModel = (p) => {
+        const isBlu = p.team === 0;
+        const isGk = p.role === 0;
+        const jersey = isGk ? (isBlu ? [0.18, 0.88, 0.36] : [1.0, 0.56, 0.08]) : (isBlu ? [0.09, 0.40, 0.96] : [0.88, 0.14, 0.24]);
+        const jersey2 = isGk ? [0.06, 0.25, 0.12] : (isBlu ? [0.92, 0.95, 1.0] : [0.46, 0.04, 0.08]);
+        const shorts = isBlu ? [0.94, 0.95, 0.98] : [0.12, 0.12, 0.15];
+        const socks = isBlu ? [0.12, 0.42, 0.96] : [0.86, 0.14, 0.24];
+        const skin = [0.88, 0.68, 0.52];
+        const hair = (p.team * 2 + p.role) % 2 === 0 ? [0.14, 0.10, 0.08] : [0.42, 0.28, 0.12];
+        const boot = isBlu ? [1.0, 0.42, 0.12] : [0.98, 0.86, 0.14];
+        const glove = isGk ? [0.96, 0.98, 1.0] : skin;
+
+        const swing = Math.sin(p.rph);
+        const legL = p.tkl > 0.1 ? 0.25 : (p.kick > 0.05 ? 0.45 * p.kick : swing * 0.65);
+        const legR = p.tkl > 0.1 ? -0.35 : (p.kick > 0.05 ? -1.25 * Math.sin(p.kick * Math.PI) : -swing * 0.65);
+        const armL = -legL * 0.72;
+        const armR = -legR * 0.72;
+        const lean = p.tkl > 0.1 ? 1.15 * p.tkl : 0.14;
+        const diveZ = p.dive > 0.05 ? -p.ddir * 1.18 * Math.sin(p.dive * Math.PI) : 0;
+        const baseY = p.tkl > 0.1 ? 0.25 : (p.dive > 0.05 ? 0.48 : Math.abs(Math.sin(p.rph)) * 0.07);
+
+        const root = m4TRS(p.x, baseY, p.z, lean, p.yaw, diveZ, 1, 1, 1);
+        const child = (tx, ty, tz, rx, ry, rz, sx, sy, sz) => m4Mul(root, m4TRS(tx, ty, tz, rx, ry, rz, sx, sy, sz));
+
+        drawPart(gfx.boxMesh, child(0, 1.18, 0, 0, 0, 0, 0.56, 0.64, 0.30), jersey, jersey2, null, 4, 1, 0.18);
+        drawPart(gfx.boxMesh, child(0, 0.78, 0, 0, 0, 0, 0.52, 0.26, 0.28), shorts, shorts, null, 0, 1, 0.12);
+
+        drawPart(gfx.sphereMesh, child(0, 1.72, 0, 0, 0, 0, 0.20, 0.22, 0.20), skin, skin, null, 0, 1, 0.22);
+        drawPart(gfx.sphereMesh, child(0, 1.80, 0.03, 0, 0, 0, 0.205, 0.14, 0.205), hair, hair, null, 0, 1, 0.12);
+
+        const armPos = (sx, ang) => {
+            const pivot = m4Mul(root, m4TRS(sx * 0.36, 1.44, 0, ang, 0, 0, 1, 1, 1));
+            drawPart(gfx.boxMesh, m4Mul(pivot, m4TRS(0, -0.24, 0, 0, 0, 0, 0.17, 0.48, 0.17)), jersey, jersey2, null, 0, 1, 0.15);
+            drawPart(gfx.sphereMesh, m4Mul(pivot, m4TRS(0, -0.52, 0, 0, 0, 0, isGk ? 0.11 : 0.08, isGk ? 0.11 : 0.08, isGk ? 0.11 : 0.08)), glove, glove, null, 0, 1, 0.18);
+        };
+        armPos(-1, armL);
+        armPos( 1, armR);
+
+        const legPos = (sx, ang) => {
+            const pivot = m4Mul(root, m4TRS(sx * 0.16, 0.72, 0, ang, 0, 0, 1, 1, 1));
+            drawPart(gfx.boxMesh, m4Mul(pivot, m4TRS(0, -0.20, 0, 0, 0, 0, 0.20, 0.38, 0.20)), skin, skin, null, 0, 1, 0.15);
+            drawPart(gfx.boxMesh, m4Mul(pivot, m4TRS(0, -0.50, 0, 0, 0, 0, 0.18, 0.30, 0.18)), socks, socks, null, 0, 1, 0.15);
+            drawPart(gfx.boxMesh, m4Mul(pivot, m4TRS(0, -0.66, -0.08, 0, 0, 0, 0.19, 0.11, 0.34)), boot, boot, null, 0, 1, 0.55);
+        };
+        legPos(-1, legL);
+        legPos( 1, legR);
+    };
+
+    const drawGoal = (sign) => {
+        const z = sign * st.halfL;
+        const hw = st.goalHW, h = st.goalH, d = st.goalD;
+        const white = [0.95, 0.96, 0.98];
+        const postR = 0.15;
+        drawPart(gfx.cylMesh, m4TRS(-hw, h*0.5, z, 0, 0, 0, postR, h, postR), white, white, null, 0, 1, 0.65);
+        drawPart(gfx.cylMesh, m4TRS( hw, h*0.5, z, 0, 0, 0, postR, h, postR), white, white, null, 0, 1, 0.65);
+        drawPart(gfx.cylMesh, m4TRS(0, h, z, 0, 0, Math.PI*0.5, postR, hw*2 + postR, postR), white, white, null, 0, 1, 0.65);
+        const bz = z + sign * d;
+        drawPart(gfx.cylMesh, m4TRS(-hw, h*0.5, bz, 0, 0, 0, 0.11, h, 0.11), white, white, null, 0, 1, 0.4);
+        drawPart(gfx.cylMesh, m4TRS( hw, h*0.5, bz, 0, 0, 0, 0.11, h, 0.11), white, white, null, 0, 1, 0.4);
+        drawPart(gfx.cylMesh, m4TRS(0, h, bz, 0, 0, Math.PI*0.5, 0.11, hw*2, 0.11), white, white, null, 0, 1, 0.4);
+        drawPart(gfx.cylMesh, m4TRS(-hw, h, z + sign*d*0.5, Math.PI*0.5, 0, 0, 0.11, d, 0.11), white, white, null, 0, 1, 0.4);
+        drawPart(gfx.cylMesh, m4TRS( hw, h, z + sign*d*0.5, Math.PI*0.5, 0, 0, 0.11, d, 0.11), white, white, null, 0, 1, 0.4);
+    };
+
+    const drawGoalNets = () => {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+        const drawNet = (sign, rip) => {
+            gl.uniform1f(meshU.rip, rip);
+            gl.uniform3fv(meshU.hit, st.hitPos);
+            const z = sign * st.halfL;
+            const hw = st.goalHW, h = st.goalH, d = st.goalD;
+            const bz = z + sign * d;
+            drawPart(gfx.boxMesh, m4TRS(0, h*0.5, bz, 0, 0, 0, hw*2, h, 0.04), [1,1,1], [1,1,1], null, 2, 0.78, 0.1);
+            drawPart(gfx.boxMesh, m4TRS(-hw, h*0.5, z + sign*d*0.5, 0, 0, 0, 0.04, h, d), [1,1,1], [1,1,1], null, 2, 0.78, 0.1);
+            drawPart(gfx.boxMesh, m4TRS( hw, h*0.5, z + sign*d*0.5, 0, 0, 0, 0.04, h, d), [1,1,1], [1,1,1], null, 2, 0.78, 0.1);
+            drawPart(gfx.boxMesh, m4TRS(0, h, z + sign*d*0.5, 0, 0, 0, hw*2, 0.04, d), [1,1,1], [1,1,1], null, 2, 0.78, 0.1);
+        };
+        drawNet(-1, st.ripT);
+        drawNet( 1, st.ripB);
+        gl.uniform1f(meshU.rip, 0.0);
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+    };
+
+    const drawStadium = (t) => {
+        drawPart(gfx.boxMesh, m4TRS(0, 0.55, -20.8, 0, 0, 0, 29.0, 1.1, 0.4), [1,1,1], [1,1,1], null, 1, 1, 0.1);
+        drawPart(gfx.boxMesh, m4TRS(0, 0.55,  20.8, 0, 0, 0, 29.0, 1.1, 0.4), [1,1,1], [1,1,1], null, 1, 1, 0.1);
+        drawPart(gfx.boxMesh, m4TRS(-14.6, 0.55, 0, 0, 0, 0, 0.4, 1.1, 41.6), [1,1,1], [1,1,1], null, 1, 1, 0.1);
+        drawPart(gfx.boxMesh, m4TRS( 14.6, 0.55, 0, 0, 0, 0, 0.4, 1.1, 41.6), [1,1,1], [1,1,1], null, 1, 1, 0.1);
+
+        const conc = [0.16, 0.19, 0.25];
+        const concDark = [0.10, 0.12, 0.17];
+        for (let tier = 0; tier < 4; tier++) {
+            const h = 1.0 + tier * 1.15;
+            const sx = 15.8 + tier * 1.55;
+            const sz = 22.0 + tier * 1.55;
+            drawPart(gfx.boxMesh, m4TRS(-sx, h*0.5, 0, 0, 0, 0, 1.6, h, 42.0 + tier*2.2), tier%2?conc:concDark, conc, null, 0, 1, 0.1);
+            drawPart(gfx.boxMesh, m4TRS( sx, h*0.5, 0, 0, 0, 0, 1.6, h, 42.0 + tier*2.2), tier%2?conc:concDark, conc, null, 0, 1, 0.1);
+            drawPart(gfx.boxMesh, m4TRS(0, h*0.5, -sz, 0, 0, 0, 32.0 + tier*2.2, h, 1.6), tier%2?conc:concDark, conc, null, 0, 1, 0.1);
+            drawPart(gfx.boxMesh, m4TRS(0, h*0.5,  sz, 0, 0, 0, 32.0 + tier*2.2, h, 1.6), tier%2?conc:concDark, conc, null, 0, 1, 0.1);
+        }
+
+        const roofCol = [0.22, 0.26, 0.34];
+        drawPart(gfx.boxMesh, m4TRS(-19.5, 9.2, 0, 0, 0, 0.12, 7.6, 0.45, 50.0), roofCol, roofCol, null, 0, 1, 0.25);
+        drawPart(gfx.boxMesh, m4TRS(0, 9.2, -25.8, -0.12, 0, 0, 42.0, 0.45, 7.6), roofCol, roofCol, null, 0, 1, 0.25);
+
+        const corners = [[-19.5, -24.5], [19.5, -24.5], [-19.5, 24.5], [19.5, 24.5]];
+        for (const [cx, cz] of corners) {
+            drawPart(gfx.cylMesh, m4TRS(cx, 10.5, cz, 0, 0, 0, 0.72, 21.0, 0.72), [0.35,0.38,0.44], [0.3,0.3,0.3], null, 0, 1, 0.45);
+            const yaw = Math.atan2(-cx, -cz);
+            const head = m4TRS(cx, 20.5, cz, 0.35, yaw, 0, 4.4, 2.2, 0.7);
+            drawPart(gfx.boxMesh, head, [0.22,0.25,0.30], [0.2,0.2,0.2], null, 0, 1, 0.3);
+            const glow = m4TRS(cx, 20.5, cz, 0.35, yaw, 0, 4.0, 1.8, 0.76);
+            drawPart(gfx.boxMesh, glow, [1,0.96,0.88], [1,1,1], [2.4, 2.15, 1.75], 0, 1, 0.0);
+        }
+
+        const cheer = st.phase === 1 ? 0.55 : 0.06;
+        for (let i = 0; i < crowd.length; i++) {
+            const [x, h, z, ph] = crowd[i];
+            const bob = Math.abs(Math.sin(t * (st.phase === 1 ? 9.5 : 2.2) + ph)) * cheer;
+            drawPart(gfx.boxMesh, m4TRS(x, h + bob, z, 0, 0, 0, 0.72, 0.85, 0.72), [0.16, 0.42, 0.92], [0.90, 0.18, 0.28], null, 5, 1, 0.05);
+        }
+
+        const fl = [[-12, -18], [12, -18], [-12, 18], [12, 18]];
+        for (let i = 0; i < 4; i++) {
+            const [fx, fz] = fl[i];
+            drawPart(gfx.cylMesh, m4TRS(fx, 0.65, fz, 0, 0, 0, 0.06, 1.3, 0.06), [0.98, 0.85, 0.18], [1,1,1], null, 0, 1, 0.4);
+            const wave = Math.sin(t * 7.0 + i) * 0.22;
+            drawPart(gfx.boxMesh, m4TRS(fx + 0.25, 1.18, fz, 0, wave, 0, 0.48, 0.30, 0.04), [1.0, 0.24, 0.24], [1,0.3,0.3], null, 0, 1, 0.1);
+        }
+    };
+
+    window.simRender = () => {
+        try {
+            const now = performance.now();
+            const wallDt = Math.min(0.05, Math.max(0.001, (now - prevWall) / 1000));
+            prevWall = now;
+
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const w = Math.max(1, Math.floor(window.innerWidth * dpr));
+            const h = Math.max(1, Math.floor(window.innerHeight * dpr));
+            if (canvas.width !== w || canvas.height !== h) {
+                canvas.width = w; canvas.height = h;
+            }
+            gl.viewport(0, 0, w, h);
+
+            const me = st.players[st.ctrl] || { x: 0, z: 4, yaw: 0 };
+            const bx = st.ballPos[0], by = st.ballPos[1], bz = st.ballPos[2];
+            let desiredEye, desiredTgt, fov = 50 * Math.PI / 180;
+
+            if (st.phase === 1) {
+                const gz = st.lastScorer === 0 ? -18.0 : 18.0;
+                const side = st.lastScorer === 0 ? 1 : -1;
+                desiredEye = [bx * 0.6 + Math.sin(now * 0.001) * 5.2, 4.2, gz + side * 8.5];
+                desiredTgt = [bx * 0.8, 1.1, gz - side * 0.5];
+                fov = 44 * Math.PI / 180;
+            } else if (window._camMode === 1) {
+                desiredEye = [21.0, 11.5, bz * 0.58];
+                desiredTgt = [0.0, 0.6, bz * 0.72];
+                fov = 44 * Math.PI / 180;
+            } else if (window._camMode === 2) {
+                desiredEye = [me.x * 0.78 + bx * 0.22, 4.6, me.z + 8.6];
+                desiredTgt = [bx * 0.65 + me.x * 0.35, 1.0, Math.min(me.z - 5.0, bz - 1.5)];
+                fov = 56 * Math.PI / 180;
+            } else {
+                desiredEye = [bx * 0.52 + me.x * 0.25, 10.6, Math.max(me.z, bz) * 0.55 + 14.8];
+                desiredTgt = [bx * 0.68 + me.x * 0.22, 0.8, bz * 0.68 + me.z * 0.16 - 2.2];
+                fov = 48 * Math.PI / 180;
+            }
+
+            const kCam = 1.0 - Math.exp(-5.5 * wallDt);
+            for (let i = 0; i < 3; i++) {
+                camEye[i] += (desiredEye[i] - camEye[i]) * kCam;
+                camTgt[i] += (desiredTgt[i] - camTgt[i]) * kCam;
+            }
+
+            const shx = (Math.random() - 0.5) * st.shake * 0.55;
+            const shy = (Math.random() - 0.5) * st.shake * 0.42;
+            const eyeSh = [camEye[0] + shx, camEye[1] + shy, camEye[2]];
+
+            curFwd = v3Norm([camTgt[0] - camEye[0], 0, camTgt[2] - camEye[2]]);
+            curRight = v3Norm([-curFwd[2], 0, curFwd[0]]);
+            const keys = window._keys;
+            let ix = keys.r - keys.l;
+            let iy = keys.u - keys.d;
+            const il = Math.hypot(ix, iy);
+            if (il > 1) { ix /= il; iy /= il; }
+            const wx = curRight[0] * ix + curFwd[0] * iy;
+            const wz = curRight[2] * ix + curFwd[2] * iy;
+            if (typeof Module !== 'undefined' && Module._js_set_move) Module._js_set_move(wx, wz);
+
+            if (st.kickCnt !== lastKickFx) {
+                lastKickFx = st.kickCnt;
+                spawnBurst(st.kickPos[0], st.kickPos[1], st.kickPos[2], 12, false);
+            }
+            if (st.goalCnt !== lastGoalFx) {
+                lastGoalFx = st.goalCnt;
+                const gz = st.lastScorer === 0 ? -17.5 : 17.5;
+                spawnBurst(0, 2.2, gz, 90, true);
+            }
+
+            const aspect = w / h;
+            const proj = m4Persp(fov, aspect, 0.25, 160.0);
+            const view = m4LookAt(eyeSh, camTgt, [0, 1, 0]);
+            const vp = m4Mul(proj, view);
+            const camFwd3 = v3Norm([camTgt[0]-eyeSh[0], camTgt[1]-eyeSh[1], camTgt[2]-eyeSh[2]]);
+            const camRight3 = v3Norm(v3Cross(camFwd3, [0, 1, 0]));
+            const camUp3 = v3Cross(camRight3, camFwd3);
+            const lightDir = v3Norm([-0.55, 0.62, -0.56]);
+            const fogCol = [0.30, 0.24, 0.34];
+
+            gl.disable(gl.CULL_FACE);
+            gl.depthMask(true);
+            gl.disable(gl.BLEND);
+            gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+            gl.disable(gl.DEPTH_TEST);
+            gl.useProgram(gfx.skyProg);
+            gl.uniform3fv(skyU.fwd, camFwd3);
+            gl.uniform3fv(skyU.right, camRight3);
+            gl.uniform3fv(skyU.up, camUp3);
+            gl.uniform1f(skyU.thf, Math.tan(fov * 0.5));
+            gl.uniform1f(skyU.asp, aspect);
+            gl.uniform1f(skyU.time, now * 0.001);
+            gl.bindVertexArray(gfx.skyVao);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+            gl.enable(gl.DEPTH_TEST);
+            gl.useProgram(gfx.pitchProg);
+            gl.uniformMatrix4fv(pitchU.vp, false, vp);
+            gl.uniform3fv(pitchU.cam, eyeSh);
+            gl.uniform3fv(pitchU.ld, lightDir);
+            gl.uniform3fv(pitchU.fog, fogCol);
+            gl.uniform3fv(pitchU.ball, st.ballPos);
+            gl.uniform3fv(pitchU.sel, [me.x, me.z, st.charge]);
+            gl.uniform1f(pitchU.time, now * 0.001);
+            gl.uniform1f(pitchU.hw, st.halfW);
+            gl.uniform1f(pitchU.hl, st.halfL);
+            gl.uniform1f(pitchU.ghw, st.goalHW);
+            const shArr = new Float32Array(24);
+            for (let i = 0; i < 6; i++) {
+                const p = st.players[i] || { x: 0, z: 0, tkl: 0, dive: 0 };
+                shArr[i*4+0] = p.x;
+                shArr[i*4+1] = p.z;
+                shArr[i*4+2] = (p.tkl > 0.1 || p.dive > 0.1) ? 1.05 : 0.72;
+                shArr[i*4+3] = (p.tkl > 0.1 || p.dive > 0.1) ? 0.35 : 0.9;
+            }
+            if (pitchU.shad) gl.uniform4fv(pitchU.shad, shArr);
+            gl.bindVertexArray(gfx.pitchMesh.vao);
+            gl.drawArrays(gl.TRIANGLES, 0, gfx.pitchMesh.count);
+
+            gl.useProgram(gfx.meshProg);
+            gl.uniformMatrix4fv(meshU.vp, false, vp);
+            gl.uniform3fv(meshU.ld, lightDir);
+            gl.uniform3fv(meshU.cam, eyeSh);
+            gl.uniform3fv(meshU.fog, fogCol);
+            gl.uniform1f(meshU.time, now * 0.001);
+            gl.uniform1f(meshU.rip, 0.0);
+
+            drawStadium(now * 0.001);
+            drawGoal(-1);
+            drawGoal( 1);
+            for (const p of st.players) drawPlayerModel(p);
+
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const pt = particles[i];
+                pt.life -= wallDt;
+                if (pt.life <= 0) { particles.splice(i, 1); continue; }
+                pt.vy -= 9.5 * wallDt;
+                pt.x += pt.vx * wallDt; pt.y += pt.vy * wallDt; pt.z += pt.vz * wallDt;
+                if (pt.y < 0.05) { pt.y = 0.05; pt.vy *= -0.3; pt.vx *= 0.6; pt.vz *= 0.6; }
+                const s = pt.sz * Math.max(0.2, pt.life / pt.maxLife);
+                drawPart(gfx.boxMesh, m4TRS(pt.x, pt.y, pt.z, pt.life*8, pt.life*5, 0, s, s*0.6, s), pt.col, pt.col, pt.col, 0, 1, 0.1);
+            }
+
+            gl.useProgram(gfx.ballProg);
+            gl.uniformMatrix4fv(ballU.vp, false, vp);
+            gl.uniform3fv(ballU.ld, lightDir);
+            gl.uniform3fv(ballU.cam, eyeSh);
+            gl.uniform3fv(ballU.fog, fogCol);
+            const r = st.ballRot;
+            const br = 0.28;
+            const bMod = new Float32Array([
+                r[0]*br, r[1]*br, r[2]*br, 0,
+                r[3]*br, r[4]*br, r[5]*br, 0,
+                r[6]*br, r[7]*br, r[8]*br, 0,
+                bx, by, bz, 1
+            ]);
+            gl.uniformMatrix4fv(ballU.mod, false, bMod);
+            gl.bindVertexArray(gfx.sphereMesh.vao);
+            gl.drawArrays(gl.TRIANGLES, 0, gfx.sphereMesh.count);
+
+            gl.useProgram(gfx.meshProg);
+            drawGoalNets();
+
+            sBlu.textContent = String(st.scoreB);
+            sRed.textContent = String(st.scoreR);
+            const sec = Math.max(0, Math.ceil(st.time));
+            clockTxt.textContent = `${String(Math.floor(sec/60)).padStart(2,'0')}:${String(sec%60).padStart(2,'0')}`;
+            ggTag.style.display = st.gg ? 'block' : 'none';
+            stamFill.style.width = `${Math.round(st.stamina * 100)}%`;
+
+            if (st.charge > 0.02) {
+                chWrap.style.display = 'block';
+                chFill.style.width = `${Math.round(st.charge * 100)}%`;
+            } else {
+                chWrap.style.display = 'none';
+            }
+
+            if (st.phase === 1) {
+                banner.style.display = 'flex';
+                bTitle.textContent = 'GOAL!';
+                bSub.textContent = st.lastScorer === 0 ? 'BLUE TEAM SCORES' : 'RED TEAM SCORES';
+                playBtn.style.display = 'none';
+            } else if (st.phase === 2) {
+                banner.style.display = 'flex';
+                bTitle.textContent = st.scoreB > st.scoreR ? 'YOU WIN!' : (st.scoreB < st.scoreR ? 'DEFEAT' : 'FULL TIME');
+                bSub.textContent = `FINAL  BLU ${st.scoreB} - ${st.scoreR} RED`;
+                playBtn.style.display = 'inline-block';
+            } else {
+                banner.style.display = 'none';
+            }
+        } catch (e) {
+            if (!window._errShown) {
+                window._errShown = true;
+                window._showErr('Render error:\n' + (e && e.stack ? e.stack : e));
+            }
+        }
+    };
+})();
+)JS";
+
+void main_loop(void* arg) {
+    auto* app = static_cast<AppState*>(arg);
+    double now_ms = emscripten_get_now();
+    if (app->last_ms == 0.0) app->last_ms = now_ms;
+    double dt = std::min(0.05, (now_ms - app->last_ms) / 1000.0);
+    app->last_ms = now_ms;
+
+    app->acc += dt;
+    const double fixed_dt = 1.0 / 120.0;
+    while (app->acc >= fixed_dt) {
+        app->sim.step(static_cast<float>(fixed_dt), app->move_x, app->move_z,
+                      app->shoot_pressed, app->pass_pressed, app->sprint_pressed);
+        app->acc -= fixed_dt;
+    }
+
+    const auto& s = app->sim;
+    int cidx = std::clamp(s.controlled_idx, 0, 5);
+    int sfx = app->sim.consume_sfx();
+
+    EM_ASM({
+        if (window.simBall) {
+            window.simBall($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);
+        }
+    },
+        s.ball_pos.x, s.ball_pos.y, s.ball_pos.z,
+        s.ball_rot[0], s.ball_rot[1], s.ball_rot[2],
+        s.ball_rot[3], s.ball_rot[4], s.ball_rot[5],
+        s.ball_rot[6], s.ball_rot[7], s.ball_rot[8]
+    );
+
+    EM_ASM({
+        if (window.simMatch) {
+            window.simMatch($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10);
+        }
+    },
+        s.score_blu, s.score_red, s.match_time, s.phase, cidx, s.last_scorer,
+        s.shoot_charge, s.players[cidx].stamina, s.golden_goal ? 1 : 0,
+        s.sim_time, s.cam_shake
+    );
+
+    EM_ASM({
+        if (window.simFx) {
+            window.simFx($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10);
+        }
+    },
+        s.net_ripple_top, s.net_ripple_bot, s.net_hit_pos.x, s.net_hit_pos.y, s.net_hit_pos.z,
+        s.fx_kick_count, s.fx_kick_pos.x, s.fx_kick_pos.y, s.fx_kick_pos.z,
+        s.fx_goal_count, sfx
+    );
+
+    for (int i = 0; i < 6; ++i) {
+        const auto& p = s.players[i];
+        EM_ASM({
+            if (window.simPlayer) {
+                window.simPlayer($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10);
+            }
+        },
+            p.pos.x, p.pos.z, p.yaw, p.run_phase, p.kick_anim, p.tackle_anim,
+            p.dive_anim, p.dive_dir, p.stun_timer, p.team, p.role
+        );
+    }
+
+    EM_ASM({
+        if (window.simRender) window.simRender();
+    });
+}
+
+} // namespace
+
+int main() {
+    static AppState app;
+    g_app = &app;
+    emscripten_run_script(kJsPart1);
+    emscripten_run_script(kJsPart2);
+    emscripten_run_script(kJsPart3);
+    emscripten_set_main_loop_arg(main_loop, &app, 0, true);
+    return 0;
+}
